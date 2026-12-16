@@ -39,7 +39,7 @@ function formatarTextoMultilinha(texto) {
 function armazenarNumeros(quantidade) {
     const numeros = [];
     for (let i = 0; i < quantidade; i += 1) {
-        numeros.push(getRandomIntInclusive(1, 10));
+        numeros.push(getRandomIntInclusive(5, 10));
     }
     logger.info(`Números sorteados: ${numeros.join(', ')}`);
     return numeros;

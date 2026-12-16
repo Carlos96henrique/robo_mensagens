@@ -4,7 +4,7 @@
 
 Este projeto automatiza a coleta de ofertas em plataformas de comércio eletrônico, transforma os dados dos produtos em mensagens promocionais e envia essas mensagens pelo WhatsApp.
 
-No estado atual, os fluxos da Shopee e do Mercado Livre estão conectados à execução principal. Antes de cada ciclo, o robô conecta o WhatsApp, verifica o destino e confirma um envio de teste para a própria conta. Somente após essa confirmação, escolhe uma categoria em cada plataforma, coleta primeiro 10 produtos da categoria da Shopee e depois 10 produtos da categoria do Mercado Livre. O lote completo de 20 itens é embaralhado e somente então entregue ao disparador, usando a mesma sessão já verificada.
+Na inicialização, o robô conecta o WhatsApp, verifica o destino e confirma um envio de teste para a própria conta. A sessão verificada é reutilizada entre lotes. A cada lote, o robô escolhe uma categoria em cada plataforma, coleta primeiro 10 produtos da Shopee e depois 10 do Mercado Livre, embaralha os 20 itens e entrega o lote ao disparador.
 
 Quando todos os produtos são enviados, a fila fica vazia e as duas coletas recomeçam na mesma sequência. Em caso de falha, os itens não enviados permanecem na fila e cada coletor completa somente a cota de sua própria origem no ciclo seguinte.
 
@@ -60,7 +60,7 @@ flowchart LR
 - `index.js`: ponto de entrada definido pelo comando `npm start`; carrega o servidor.
 - `server.js`: importa a aplicação Express e abre a porta `3000`.
 - `src/app.js`: cria a aplicação Express, habilita leitura de JSON, mantém a fila compartilhada e inicia o ciclo contínuo de coleta e disparo.
-- `src/ciclo.js`: conecta e verifica o WhatsApp antes das coletas, executa os coletores, valida e embaralha o lote e aciona o disparador com a mesma sessão. Encerra o cliente ao fim de cada tentativa e registra erros antes de aguardar 60 segundos para tentar novamente.
+- `src/ciclo.js`: conecta e verifica o WhatsApp na inicialização, executa os coletores, valida e embaralha o lote e reutiliza a sessão no disparador. Após falha no envio pelo WhatsApp, verifica novamente o mesmo cliente antes do próximo lote. Se a verificação falhar, encerra o cliente e tenta inicializá-lo novamente após a espera de 60 segundos.
 
 Importante: o processamento começa como efeito colateral da importação de `src/app.js`. O servidor HTTP e o robô não possuem ciclos de vida independentes.
 
@@ -68,6 +68,7 @@ Importante: o processamento começa como efeito colateral da importação de `sr
 
 - `src/coletor.js`: abre um Chromium visível por meio do Puppeteer e reutiliza um perfil local do navegador.
 - Reutiliza a aba inicial do Chromium e fecha as demais abas encontradas na inicialização, incluindo possíveis abas restauradas do perfil; só cria uma aba quando não existe nenhuma.
+- No modo Chrome instalado, o executável abre diretamente a URL da área de afiliados com o perfil dedicado do login manual. O coletor aguarda até 30 segundos pela aba do portal ou pelo redirecionamento para o login, confirma o endereço do documento carregado e fecha as abas restauradas.
 - Acessa a área de afiliados, aplica filtros predefinidos e procura cards de produtos no HTML.
 - Se a navegação abrir uma página de autenticação do Mercado Livre, mantém a aba aberta e aguarda o login manual sem limite de tempo. A coleta é retomada ao voltar à área de afiliados. Se o login terminar na página inicial, o coletor reabre a área de afiliados na mesma aba.
 - A espera e o clique dos filtros usam o mesmo critério de texto, visibilidade e habilitação, ignorando links e cards. Se um controle não estiver disponível em até 15 segundos, registra o nome do controle e recarrega a página na mesma aba para uma segunda tentativa. Uma categoria que continuar indisponível é descartada naquele ciclo, incluindo seus itens pendentes, e o coletor avança sem ler cards de um filtro não aplicado. Falhas nos controles gerais "Mais vendidos" ou "Categorias" encerram a tentativa após duas falhas e preservam a fila.
@@ -116,13 +117,13 @@ Esse coletor depende fortemente de textos, seletores CSS e comportamento da inte
 
 #### Disparo de mensagens
 
-- `src/disparador.js`: recebe a fila e a sessão já verificada, inclui a categoria de cada produto na legenda e prepara um atraso aleatório de `1` a `10` minutos para cada item. Quando chamado isoladamente, inicializa e verifica seu próprio cliente.
+- `src/disparador.js`: recebe a fila e a sessão já verificada, inclui a categoria de cada produto na legenda e prepara um atraso aleatório de `5` a `10` minutos para cada item. Quando chamado isoladamente, inicializa e verifica seu próprio cliente.
 - Baixa a imagem do produto, valida tipo e tamanho e cria uma mídia real do WhatsApp; a mensagem textual é enviada como legenda.
 - Cada imagem possui timeout de `20` segundos, limite de `10` MB e até `3` tentativas de download.
 - Se a imagem continuar indisponível, a mensagem não é enviada sem imagem e o produto permanece na fila para uma tentativa futura.
 - Cada tarefa recebe um item exclusivo, formata a mensagem e realiza o envio. O item somente é removido da fila depois da confirmação do envio.
 - Os temporizadores são criados em paralelo sobre o lote já embaralhado. Portanto, a ordem real também depende dos atrasos sorteados, e vários itens podem ser enviados praticamente ao mesmo tempo quando recebem atrasos iguais.
-- O disparador espera todas as tarefas terminarem e preserva na fila os itens que falharem. No fluxo principal, o orquestrador encerra a sessão ao fim da tentativa; na execução isolada, o próprio disparador a encerra. Cada erro de envio é registrado com sua causa e stack, além do resumo de falhas do lote.
+- O disparador espera todas as tarefas terminarem e preserva na fila os itens que falharem. No fluxo principal, o orquestrador mantém a sessão entre lotes. Na execução isolada, o disparador encerra o cliente que abriu. Cada erro é registrado com sua causa e stack, e o resumo do lote identifica falhas do WhatsApp para acionar a verificação.
 - A regra de localização do destino está atualmente embutida no código. Por segurança e flexibilidade, ela deve migrar para configuração externa; nenhum dado desse destino é registrado neste documento.
 
 O disparador valida de forma síncrona que recebeu exatamente 20 itens. Como coleta e disparo são sequenciais, ele não fica aguardando uma fila ser preenchida em paralelo.
@@ -133,7 +134,7 @@ O disparador valida de forma síncrona que recebeu exatamente 20 itens. Como col
 - Exibe um QR Code no terminal quando uma nova autenticação é necessária.
 - Trata os eventos de cliente pronto, falha de autenticação e desconexão.
 - Aguarda o evento `ready` por até 120 segundos e captura também rejeições assíncronas de `initialize()`. Falhas e timeouts são registrados como erros e impedem as coletas.
-- Antes de cada coleta, exige estado `CONNECTED`, localiza o grupo configurado e envia uma mensagem textual de verificação para a própria conta conectada. A mensagem precisa ter identificador válido e confirmação do servidor (`ACK >= 1`); não depende de leitura ou resposta humana. O teste não publica mensagens no grupo.
+- Na inicialização e após falha no envio pelo WhatsApp, exige estado `CONNECTED`, localiza o grupo configurado e envia uma mensagem textual de verificação para a própria conta conectada. A mensagem precisa ter identificador válido e confirmação do servidor (`ACK >= 1`).
 - Toda a verificação tem limite de 30 segundos, incluindo consulta de estado, localização do destino, envio e espera da confirmação. Falha de consulta, destino ausente, conta indisponível, envio recusado, desconexão e ausência de confirmação bloqueiam as coletas e geram logs com a causa e stack.
 - A confirmação comprova o envio de texto pela conta naquele momento; o envio posterior de imagens e as permissões do grupo ainda podem falhar e são tratados pelo disparador.
 - Localiza diretamente apenas o destino necessário, sem serializar todo o histórico de conversas.
@@ -159,8 +160,8 @@ O disparador valida de forma síncrona que recebeu exatamente 20 itens. Como col
 8. O orquestrador valida a composição exata de 10 + 10 e embaralha os 20 itens.
 9. O disparador reutiliza o cliente e o destino verificados e agenda os itens da fila.
 10. Cada item é formatado, enviado após o atraso sorteado e removido somente após a confirmação.
-11. Ao terminar a tentativa, o cliente é encerrado. O próximo ciclo começa novamente pela verificação do WhatsApp.
-12. Erros preservam os itens pendentes e são registrados em `logs/app.txt` e `logs/error.txt`; após `60` segundos, uma nova tentativa verifica o WhatsApp antes de cada coletor recompor apenas a própria cota.
+11. Ao terminar o lote, o próximo ciclo reutiliza o cliente e o destino verificados.
+12. Erros preservam os itens pendentes e são registrados em `logs/app.txt` e `logs/error.txt`. Após `60` segundos, cada coletor recompõe apenas a própria cota. Uma falha de envio pelo WhatsApp exige nova verificação antes da coleta seguinte. Falhas de coleta ou de imagem mantêm a sessão verificada.
 
 ## 6. Estrutura do repositório
 
@@ -269,7 +270,6 @@ O perfil persistente do navegador e a sessão local do WhatsApp devem ser consid
 - **Cotas fixas de teste:** o lote atual exige exatamente 10 itens de cada loja; esses valores ainda estão fixos no orquestrador.
 - **Retentativa fixa:** o laço principal espera `60` segundos após erros, mas ainda não usa espera progressiva nem limite de tentativas.
 - **Patch temporário:** a compatibilidade atual depende de uma correção local que deve ser removida quando houver uma versão oficial equivalente do `whatsapp-web.js`.
-- **Sessões reinicializadas por lote:** o cliente de mensagens é criado e destruído a cada ciclo, aumentando custo e pontos de falha.
 - **Servidor sem API:** o Express ocupa uma porta, mas ainda não oferece health check, métricas ou controle do robô.
 - **Configuração embutida:** mudanças operacionais exigem alteração de código.
 - **Observabilidade limitada:** não há métricas, correlação por produto/lote nem rotação explícita de logs.
@@ -378,7 +378,6 @@ Com essas interfaces, a aplicação pode trocar o scraping por API, incluir nova
 - Remover o item somente depois da confirmação do envio.
 - Implementar limite de tentativas e fila de falhas.
 - Controlar taxa de envio para evitar rajadas.
-- Manter o cliente de mensagens ativo e saudável, em vez de recriá-lo a cada lote.
 
 ### Fase 5 — Operação
 
@@ -394,7 +393,7 @@ A suíte automatizada atual cobre listagem e alternância de categorias, filtro 
 
 A recuperação da Shopee cobre avanço após erro `10000`, logs com categoria e página, preservação dos itens já coletados e da deduplicação, limite de três falhas consecutivas, alternância de categoria, encerramento após uma volta sem sucesso e retomada de um lote residual na página avançada. Também verifica que outros códigos de erro, inclusive respostas com códigos mistos, continuam sendo propagados.
 
-Os testes de WhatsApp cobrem inicialização síncrona e assíncrona, autenticação, desconexão, timeout, envio para a própria conta e confirmação antes ou depois do retorno de `sendMessage`. Verificam rejeição de ACK de outra mensagem, falhas nas consultas e no envio, limpeza dos listeners e registro dos erros. Os testes do ciclo verificam que nenhuma coleta começa antes da confirmação, que falhas preservam a fila, que o disparador reutiliza a sessão e que cada nova tentativa repete a verificação após a espera de 60 segundos.
+Os testes de WhatsApp cobrem inicialização síncrona e assíncrona, autenticação, desconexão, timeout, envio para a própria conta e confirmação antes ou depois do retorno de `sendMessage`. Verificam rejeição de ACK de outra mensagem, falhas nas consultas e no envio, limpeza dos listeners e registro dos erros. Os testes do ciclo cobrem a verificação inicial, a reutilização da sessão entre lotes, a verificação após falha no envio e a recriação do cliente quando essa verificação também falha.
 
 O teste do patch de mídia executa a função de envio instalada da biblioteca em um contexto isolado, simulando os módulos internos do WhatsApp. Reproduz o conflito com `__x_id`, verifica a preservação do identificador da mensagem, da legenda e dos campos de upload e cobre o envio de texto usado na verificação inicial, sem rede nem mensagens reais.
 
@@ -423,7 +422,7 @@ Testes de ponta a ponta devem usar ambientes e destinos controlados, nunca conta
 
 ### Pré-requisitos
 
-- Node.js em versão moderna compatível com as dependências e com `fetch` global.
+- Node.js 22.12 ou superior.
 - npm.
 - Ambiente gráfico disponível para o Chromium usado pelo Puppeteer.
 - Sessões válidas nas integrações utilizadas.
@@ -449,6 +448,8 @@ Na primeira autenticação do canal de mensagens, a aplicação pode solicitar l
 Em uma máquina nova, ou quando a sessão do Mercado Livre expirar, faça login na aba do Chromium aberta pelo coletor. Se o site terminar em outra página, abra a área de afiliados nessa mesma aba para retomar a coleta. Por padrão, o perfil local em `./perfil` guarda a sessão para os próximos ciclos.
 
 Se o login funcionar no Chrome instalado, você pode autenticar manualmente em um perfil dedicado e usá-lo no coletor. Com o robô parado, adicione `MERCADO_LIVRE_CHROME=instalado` ao `.env` e execute `npm run login:mercado-livre`. Faça login pelo site na janela aberta, encerre essa instância do Chrome e execute `npm start`. Ambos os comandos usam o perfil `./perfil/chrome-instalado`. Quando o Chrome estiver instalado em um local personalizado, use o caminho absoluto do executável como valor de `MERCADO_LIVRE_CHROME`.
+
+No modo instalado, confira a versão do Chrome indicada nas falhas de seleção da aba. O Puppeteer atual foi validado com Chrome `157.0.8103.78`. Se o log mostrar Chrome 110 e apenas o alvo `browser`, atualize a instalação selecionada ou ajuste o caminho no `.env` para apontar para um Chrome atualizado.
 
 O processo abre a porta `3000`, embora ainda não existam endpoints HTTP. A execução deve ser supervisionada, pois o ciclo é contínuo.
 
