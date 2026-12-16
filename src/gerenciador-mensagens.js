@@ -1,10 +1,10 @@
 const { Client, LocalAuth } = require('whatsapp-web.js');
 const qrcode = require('qrcode-terminal');
 const logger = require('./gerenciador-log');
+require('./configuracao-ambiente');
 
 const TIMEOUT_INICIALIZACAO_MS = 120000;
 const TIMEOUT_VERIFICACAO_MS = 30000;
-const TRECHO_NOME_DESTINO = 'Grupo de ofertas';
 
 async function encerrarGerenciador(client) {
     try {
@@ -63,7 +63,10 @@ async function inicializaGerenciador({ criarCliente = () => new Client({
     }
 }
 
-async function verificarDisponibilidade(client, { timeoutMs = TIMEOUT_VERIFICACAO_MS } = {}) {
+async function verificarDisponibilidade(client, {
+    timeoutMs = TIMEOUT_VERIFICACAO_MS,
+    grupoId = process.env.WHATSAPP_GRUPO_ID?.trim()
+} = {}) {
     let timeout;
     let aoAck;
     let aoDesconectar;
@@ -85,9 +88,15 @@ async function verificarDisponibilidade(client, { timeoutMs = TIMEOUT_VERIFICACA
                     throw new Error(`WhatsApp não está conectado (estado: ${estado}).`);
                 }
 
-                const grupoId = await buscarGrupoPorNome(client, TRECHO_NOME_DESTINO);
+                if (!/^\d+(?:-\d+)?@g\.us$/.test(grupoId)) {
+                    throw new Error('Configure WHATSAPP_GRUPO_ID com o ID completo do grupo de destino.');
+                }
+                const grupo = await client.getChatById(grupoId);
                 if (encerrada) return;
-                if (!grupoId) throw new Error('Não foi possível encontrar o grupo de destino. Verifique o nome.');
+                const idRecebido = grupo?.id?._serialized ?? grupo?.id?.$1;
+                if (!grupo?.isGroup || idRecebido !== grupoId) {
+                    throw new Error('Não foi possível confirmar o grupo de destino pelo ID configurado.');
+                }
 
                 const destinoVerificacao = client.info?.wid?._serialized;
                 if (!destinoVerificacao) throw new Error('Conta conectada indisponível para verificar o envio do WhatsApp.');
@@ -132,43 +141,8 @@ async function verificarDisponibilidade(client, { timeoutMs = TIMEOUT_VERIFICACA
     }
 }
 
-async function buscarGrupoPorNome(client, trechoNome) {
-    if (!client?.pupPage) {
-        throw new Error('Cliente de mensagens não inicializado.');
-    }
-
-    if (typeof trechoNome !== 'string' || !trechoNome.trim()) {
-        throw new Error('Critério de busca do destino inválido.');
-    }
-
-    return client.pupPage.evaluate((trecho) => {
-        const chats = window.require('WAWebCollections').Chat.getModelsArray();
-        const grupo = chats.find(chat => {
-            const idSerializado = chat.id?._serialized
-                ?? chat.id?.$1
-                ?? chat.id?.toString?.();
-            const nome = chat.name ?? chat.formattedTitle ?? '';
-            const ehGrupo = Boolean(chat.groupMetadata)
-                || chat.id?.server === 'g.us'
-                || idSerializado?.endsWith('@g.us');
-
-            return ehGrupo && nome.includes(trecho);
-        });
-
-        if (!grupo) {
-            return null;
-        }
-
-        return grupo.id?._serialized
-            ?? grupo.id?.$1
-            ?? grupo.id?.toString?.()
-            ?? null;
-    }, trechoNome.trim());
-}
-
 module.exports = {
     inicializaGerenciador,
     verificarDisponibilidade,
-    encerrarGerenciador,
-    buscarGrupoPorNome
+    encerrarGerenciador
 };

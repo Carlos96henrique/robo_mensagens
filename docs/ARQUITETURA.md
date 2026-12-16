@@ -124,7 +124,7 @@ Esse coletor depende fortemente de textos, seletores CSS e comportamento da inte
 - Cada tarefa recebe um item exclusivo, formata a mensagem e realiza o envio. O item somente é removido da fila depois da confirmação do envio.
 - Os temporizadores são criados em paralelo sobre o lote já embaralhado. Portanto, a ordem real também depende dos atrasos sorteados, e vários itens podem ser enviados praticamente ao mesmo tempo quando recebem atrasos iguais.
 - O disparador espera todas as tarefas terminarem e preserva na fila os itens que falharem. No fluxo principal, o orquestrador mantém a sessão entre lotes. Na execução isolada, o disparador encerra o cliente que abriu. Cada erro é registrado com sua causa e stack, e o resumo do lote identifica falhas do WhatsApp para acionar a verificação.
-- A regra de localização do destino está atualmente embutida no código. Por segurança e flexibilidade, ela deve migrar para configuração externa; nenhum dado desse destino é registrado neste documento.
+- O disparador usa o ID do grupo validado pelo gerenciador de mensagens.
 
 O disparador valida de forma síncrona que recebeu exatamente 20 itens. Como coleta e disparo são sequenciais, ele não fica aguardando uma fila ser preenchida em paralelo.
 
@@ -137,7 +137,7 @@ O disparador valida de forma síncrona que recebeu exatamente 20 itens. Como col
 - Na inicialização e após falha no envio pelo WhatsApp, exige estado `CONNECTED`, localiza o grupo configurado e envia uma mensagem textual de verificação para a própria conta conectada. A mensagem precisa ter identificador válido e confirmação do servidor (`ACK >= 1`).
 - Toda a verificação tem limite de 30 segundos, incluindo consulta de estado, localização do destino, envio e espera da confirmação. Falha de consulta, destino ausente, conta indisponível, envio recusado, desconexão e ausência de confirmação bloqueiam as coletas e geram logs com a causa e stack.
 - A confirmação comprova o envio de texto pela conta naquele momento; o envio posterior de imagens e as permissões do grupo ainda podem falhar e são tratados pelo disparador.
-- Localiza diretamente apenas o destino necessário, sem serializar todo o histórico de conversas.
+- Consulta o destino com `getChatById` e confirma que a conversa é um grupo com o ID configurado em `WHATSAPP_GRUPO_ID`. Mudanças de nome não afetam o envio.
 - Um patch de compatibilidade trata a mudança de identificadores introduzida pelo WhatsApp Web e é reaplicado pelo npm após a instalação. Ele também remove `__x_id` do objeto da mensagem antes de entregá-lo ao WhatsApp, impedindo que o identificador interno da mídia substitua o identificador da mensagem e cause o erro `Data passed to getter must include an id property` no envio de imagens com legenda.
 - Dados locais de autenticação e cache são mantidos em diretórios gerados pela biblioteca e não devem ser versionados, compartilhados nem documentados com seus conteúdos.
 
@@ -222,11 +222,10 @@ Vários parâmetros operacionais estão fixos no código:
 - filtros e categoria da coleta;
 - atrasos de interação com a página;
 - intervalo dos disparos;
-- regra usada para localizar o destino;
 - URLs das plataformas;
 - dados de autenticação da integração em desenvolvimento.
 
-Para evoluir o projeto, esses valores devem ser lidos de variáveis de ambiente ou de um arquivo de configuração não versionado. Um futuro `.env.example` deve conter apenas nomes e exemplos inofensivos, nunca valores reais.
+Para evoluir o projeto, esses valores devem ser lidos de variáveis de ambiente ou de um arquivo de configuração não versionado. O `.env.example` contém os campos de configuração sem dados privados.
 
 Exemplo de categorias de configuração, sem valores reais:
 
@@ -235,7 +234,7 @@ PORT=
 QUEUE_LIMIT=
 SEND_DELAY_MINUTES_MIN=
 SEND_DELAY_MINUTES_MAX=
-DESTINATION_SELECTOR=
+WHATSAPP_GRUPO_ID=
 MARKETPLACE_CATEGORY=
 SHOPEE_APP_ID=
 SHOPEE_APP_SECRET=
@@ -441,7 +440,7 @@ Os comandos `npx puppeteer browsers install` devem ser executados na pasta do pr
 
 Execute a instalação dos navegadores e o robô com o mesmo usuário, sem `sudo`. Por padrão, os navegadores ficam em `~/.cache/puppeteer`, fora da pasta do projeto; copiar ou baixar o repositório não transfere esse cache. Se o log apresentar `Could not find Chrome`, execute novamente o comando de instalação com a versão informada no erro. Ao atualizar as dependências, a versão exigida pode mudar.
 
-Antes de iniciar, preencha no `.env` local as credenciais liberadas no painel da API de afiliados. O arquivo real é ignorado pelo Git.
+Antes de iniciar, preencha no `.env` local as credenciais da API de afiliados e `WHATSAPP_GRUPO_ID` com o ID completo do grupo, incluindo o sufixo `@g.us`. Reinicie o robô após alterar o destino. O arquivo real é ignorado pelo Git.
 
 Na primeira autenticação do canal de mensagens, a aplicação pode solicitar leitura de um QR Code no terminal. Não capture, publique ou armazene esse QR Code em logs.
 

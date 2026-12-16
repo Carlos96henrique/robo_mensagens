@@ -5,91 +5,67 @@ const { EventEmitter } = require('node:events');
 const gerenciador = require('../src/gerenciador-mensagens');
 const logger = require('../src/gerenciador-log');
 
-function criarClienteComChats(chats) {
-    return {
-        pupPage: {
-            async evaluate(funcao, trecho) {
-                global.window = {
-                    require: () => ({
-                        Chat: {
-                            getModelsArray: () => chats
-                        }
-                    })
-                };
+const GRUPO_TESTE = '123456789@g.us';
 
-                try {
-                    return funcao(trecho);
-                } finally {
-                    delete global.window;
-                }
-            }
-        }
-    };
+function verificarDisponibilidade(client, opcoes) {
+    return gerenciador.verificarDisponibilidade(client, { grupoId: GRUPO_TESTE, ...opcoes });
 }
-
-test('localiza grupo usando o identificador legado _serialized', async () => {
-    const cliente = criarClienteComChats([
-        {
-            id: { _serialized: 'grupo-ficticio@g.us', server: 'g.us' },
-            name: 'Ofertas fictícias',
-            groupMetadata: {}
-        }
-    ]);
-
-    const id = await gerenciador.buscarGrupoPorNome(cliente, 'Ofertas');
-
-    assert.equal(id, 'grupo-ficticio@g.us');
-});
-
-test('localiza grupo usando o novo fallback $1', async () => {
-    const cliente = criarClienteComChats([
-        {
-            id: { $1: 'grupo-novo@g.us', server: 'g.us' },
-            formattedTitle: 'Promoções fictícias',
-            groupMetadata: {}
-        }
-    ]);
-
-    const id = await gerenciador.buscarGrupoPorNome(cliente, 'Promoções');
-
-    assert.equal(id, 'grupo-novo@g.us');
-});
-
-test('ignora conversa individual com o mesmo trecho de nome', async () => {
-    const cliente = criarClienteComChats([
-        {
-            id: { _serialized: 'contato-ficticio@c.us', server: 'c.us' },
-            name: 'Ofertas fictícias'
-        }
-    ]);
-
-    const id = await gerenciador.buscarGrupoPorNome(cliente, 'Ofertas');
-
-    assert.equal(id, null);
-});
-
-test('rejeita cliente ou critério inválido', async () => {
-    await assert.rejects(
-        gerenciador.buscarGrupoPorNome(null, 'Ofertas'),
-        /não inicializado/
-    );
-
-    const cliente = criarClienteComChats([]);
-    await assert.rejects(
-        gerenciador.buscarGrupoPorNome(cliente, '   '),
-        /inválido/
-    );
-});
 
 function criarClienteAtivo() {
     return Object.assign(new EventEmitter(), {
         info: { wid: { _serialized: 'conta-ficticia@c.us' } },
-        pupPage: { async evaluate() { return 'grupo-ficticio@g.us'; } },
+        async getChatById(id) { return { isGroup: true, id: { _serialized: id } }; },
         async getState() { return 'CONNECTED'; },
         async sendMessage() { return { id: { _serialized: 'verificacao' }, ack: 1 }; },
         async destroy() {}
     });
 }
+
+test('consulta o ID configurado no ambiente mesmo após o grupo mudar de nome', async t => {
+    const anterior = process.env.WHATSAPP_GRUPO_ID;
+    t.after(() => {
+        if (anterior === undefined) delete process.env.WHATSAPP_GRUPO_ID;
+        else process.env.WHATSAPP_GRUPO_ID = anterior;
+    });
+    const grupoId = '12345-67890@g.us';
+    process.env.WHATSAPP_GRUPO_ID = grupoId;
+    const client = criarClienteAtivo();
+    for (const name of ['Ofertas fictícias', 'Grupo renomeado']) {
+        client.getChatById = async id => {
+            assert.equal(id, grupoId);
+            return { isGroup: true, id: { $1: id }, name };
+        };
+        const canal = await gerenciador.verificarDisponibilidade(client);
+        assert.equal(canal.grupoId, grupoId);
+    }
+});
+
+test('bloqueia a verificação antes de consultar um ID ausente ou inválido', async t => {
+    t.mock.method(logger, 'error', () => {});
+    const client = criarClienteAtivo();
+    const consultar = t.mock.method(client, 'getChatById');
+    const enviar = t.mock.method(client, 'sendMessage');
+    for (const grupoId of ['', 'Ofertas', '123@c.us', 'abc@g.us']) {
+        await assert.rejects(verificarDisponibilidade(client, { grupoId }), /WHATSAPP_GRUPO_ID/);
+    }
+    assert.equal(consultar.mock.callCount(), 0);
+    assert.equal(enviar.mock.callCount(), 0);
+});
+
+test('bloqueia o envio se o grupo não existir, for uma conversa individual ou tiver outro ID', async t => {
+    t.mock.method(logger, 'error', () => {});
+    const client = criarClienteAtivo();
+    const enviar = t.mock.method(client, 'sendMessage');
+    for (const chat of [
+        undefined,
+        { isGroup: false, id: { _serialized: GRUPO_TESTE } },
+        { isGroup: true, id: { _serialized: '987654321@g.us' } }
+    ]) {
+        client.getChatById = async () => chat;
+        await assert.rejects(verificarDisponibilidade(client), /grupo de destino/);
+    }
+    assert.equal(enviar.mock.callCount(), 0);
+});
 
 test('verifica conexão, destino e envio confirmado para a própria conta', async t => {
     const client = criarClienteAtivo();
@@ -99,8 +75,8 @@ test('verifica conexão, destino e envio confirmado para a própria conta', asyn
         assert.equal(opcoes.waitUntilMsgSent, true);
         return { id: { _serialized: 'verificacao' }, ack: 1 };
     });
-    const resultado = await gerenciador.verificarDisponibilidade(client);
-    assert.deepEqual(resultado, { client, grupoId: 'grupo-ficticio@g.us' });
+    const resultado = await verificarDisponibilidade(client);
+    assert.deepEqual(resultado, { client, grupoId: GRUPO_TESTE });
     assert.equal(enviar.mock.callCount(), 1);
     assert.equal(client.listenerCount('message_ack'), 0);
     assert.equal(client.listenerCount('disconnected'), 0);
@@ -115,7 +91,7 @@ for (const antecipado of [true, false]) {
             else setImmediate(() => client.emit('message_ack', mensagem, 1));
             return mensagem;
         };
-        await gerenciador.verificarDisponibilidade(client);
+        await verificarDisponibilidade(client);
         assert.equal(client.listenerCount('message_ack'), 0);
     });
 }
@@ -127,7 +103,7 @@ test('não aceita ACK de outra mensagem como confirmação', async t => {
         return { id: { _serialized: 'verificacao' }, ack: 0 };
     };
     const log = t.mock.method(logger, 'error', () => {});
-    await assert.rejects(gerenciador.verificarDisponibilidade(client, { timeoutMs: 10 }), /sem confirmação/);
+    await assert.rejects(verificarDisponibilidade(client, { timeoutMs: 10 }), /sem confirmação/);
     assert.match(log.mock.calls[0].arguments[0], /Erro na verificação.*stack:/);
     assert.equal(client.listenerCount('message_ack'), 0);
 });
@@ -136,8 +112,7 @@ test('interrompe e registra falhas de estado, consulta, destino, conta e envio',
     const cenarios = [
         [client => { client.getState = async () => 'UNPAIRED'; }, /não está conectado/],
         [client => { client.getState = async () => { throw new Error('consulta indisponível'); }; }, /consulta indisponível/],
-        [client => { client.pupPage.evaluate = async () => null; }, /grupo de destino/],
-        [client => { client.pupPage.evaluate = async () => { throw new Error('consulta de destino falhou'); }; }, /consulta de destino falhou/],
+        [client => { client.getChatById = async () => { throw new Error('consulta de destino falhou'); }; }, /consulta de destino falhou/],
         [client => { client.info = {}; }, /Conta conectada indisponível/],
         [client => { client.sendMessage = async () => { throw new Error('envio recusado'); }; }, /envio recusado/],
         [client => { client.sendMessage = async () => undefined; }, /não retornou/],
@@ -148,7 +123,7 @@ test('interrompe e registra falhas de estado, consulta, destino, conta e envio',
     for (const [preparar, erro] of cenarios) {
         const client = criarClienteAtivo();
         preparar(client);
-        await assert.rejects(gerenciador.verificarDisponibilidade(client), erro);
+        await assert.rejects(verificarDisponibilidade(client), erro);
         assert.equal(client.listenerCount('message_ack'), 0);
         assert.equal(client.listenerCount('disconnected'), 0);
     }
@@ -161,7 +136,7 @@ test('consulta travada expira sem enviar mensagem ao terminar atrasada', async (
     let envios = 0;
     client.getState = () => new Promise(resolve => { liberar = resolve; });
     client.sendMessage = async () => { envios += 1; };
-    await assert.rejects(gerenciador.verificarDisponibilidade(client, { timeoutMs: 10 }), /excedeu/);
+    await assert.rejects(verificarDisponibilidade(client, { timeoutMs: 10 }), /excedeu/);
     liberar('CONNECTED');
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(envios, 0);
